@@ -369,13 +369,16 @@ private val LATEST_WINDOW_ORDER: Comparator<TriggerWindow> =
     compareBy<TriggerWindow> { it.claimedAtMs }.thenBy { it.dueAtMs }
 
 /**
- * 计划最近的一次窗口。有在途窗口时优先取在途的那次:手动执行结束的窗口到期可能比原时段才被认领的窗口更晚,
- * 但此刻要显示、要跟着轮询的是在途的那次。没有在途窗口时按 [LATEST_WINDOW_ORDER] 取最新。
+ * 计划最近的一次窗口:优先在途窗口,其余按认领时间、再按到期时间取最新(和 [TriggerSnapshot.recentWindows] 一致)。
+ * 在途窗口正常就是最近认领的一次(一次没收尾不会认领新的一次),手动执行结束得早、原时段之后才被认领时也会选它;
+ * 但一条比最近记录还早的未收尾记录不能盖住之后才结束的窗口,否则轮询永远停不下来。
+ * 不能按到期时间选:原时段的到期时间更早,会选到已结束的手动执行窗口。
  */
 internal fun latestPlanWindow(windows: List<TriggerWindow>, planId: String): TriggerWindow? {
     val mine = windows.filter { it.triggerId == planId }
-    val inFlight = mine.filter { it.state in RUN_IN_FLIGHT }
-    return (inFlight.ifEmpty { mine }).maxWithOrNull(LATEST_WINDOW_ORDER)
+    val latest = mine.maxWithOrNull(LATEST_WINDOW_ORDER) ?: return null
+    return mine.filter { it.state in RUN_IN_FLIGHT && it.claimedAtMs >= latest.claimedAtMs }
+        .maxWithOrNull(LATEST_WINDOW_ORDER) ?: latest
 }
 
 /**

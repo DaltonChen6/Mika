@@ -89,8 +89,8 @@ class PlanSectionTest {
         }
     }
 
-    // 手动执行的窗口结束得比原时段更晚时,仍要选在途的那次:分段、行状态、轮询都看它
-    @Test fun latestWindowPrefersTheInFlightOneAfterAManualRun() {
+    // 手动执行结束得早、原时段之后才被认领时,最近一次按认领时间选到在途的那次:分段、行状态、轮询都看它
+    @Test fun latestWindowPicksTheInFlightOneAfterAManualRun() {
         val due = 8_000L
         val manualAt = 8_300L
         val scheduledAt = 9_000L
@@ -120,6 +120,15 @@ class PlanSectionTest {
         val older = TriggerWindow("once", dueAtMs = 100L, claimedAtMs = 100L, state = TriggerWindowState.Delivered)
         val newer = TriggerWindow("once", dueAtMs = 90L, claimedAtMs = 200L, state = TriggerWindowState.Failed)
         assertEquals(newer, latestPlanWindow(listOf(older, newer), "once"))
+    }
+
+    // 更晚认领、已经结束的窗口仍是最近一次:更早的未收尾记录不能盖住它,否则轮询永远停不下来
+    @Test fun newerSettledWindowWinsOverAnOlderUnfinishedOne() {
+        val stale = TriggerWindow("once", dueAtMs = 1_000L, claimedAtMs = 1_000L, state = TriggerWindowState.Claimed)
+        val newer = TriggerWindow("once", dueAtMs = 2_000L, claimedAtMs = 2_000L, state = TriggerWindowState.Failed)
+        assertEquals(newer, latestPlanWindow(listOf(stale, newer), "once"))
+        val snapshot = TriggerSnapshot(listOf(oneShot(enabled = false, nextAtMs = 1_000L)), listOf(stale, newer))
+        assertFalse(PlanRunsInFlight().check(snapshot, 3_000L))
     }
 
     // 过期的一次性计划即使因为手动执行进了「运行中」也不能拨开:
