@@ -163,11 +163,9 @@ fun PlansScreen(context: Context, onBack: () -> Unit, onOpenConversation: (Strin
             GroupLabel(trPlural(R.plurals.settings_count_tasks, shown.size))
             GroupCard(note = tr(R.string.plans_footer)) {
                 shown.forEachIndexed { i, plan ->
-                    val last = snapshot.windows.filter { it.triggerId == plan.id }.maxByOrNull { it.dueAtMs }
-                    // Completed one-shots (segment == 2) shouldn't be re-enabled via toggle: their
-                    // nextAtMs is in the past, and enabling them would immediately misfire or be a
-                    // no-op. The user should use "Copy as new plan" to reschedule instead.
-                    val canToggleHere = segment != 2 && plan.canToggle(snapshot.windows)
+                    val last = latestPlanWindow(snapshot.windows, plan.id)
+                    // 过期的一次性计划不能拨开(见 [canTogglePlan]):用户应改用「复制为新计划」重排时间。
+                    val canToggleHere = canTogglePlan(plan, snapshot.windows, nowMs)
                     PlanRow(plan, feedTitles[plan.id] ?: plan.reminderText ?: plan.goal, last, first = i == 0, canToggle = canToggleHere,
                         miniApp = plan.miniappId?.let { miniAppNames[it] ?: it },
                         onClick = { acting = plan }, onToggle = { on -> act { TriggerRuntime.setEnabled(context, plan.id, on) } })
@@ -338,7 +336,7 @@ private fun PlanRow(plan: TriggerDefinition, title: String, last: TriggerWindow?
 /** 计划页的三段:运行中、已停止、已完成。 */
 internal enum class PlanSection { Running, Stopped, Completed }
 
-/** 行右侧的状态:运行中、执行中、已完成、已检查、失败、结果待确认、已暂停。 */
+/** 副标题里的状态:运行中、执行中、已完成、已检查、失败、结果待确认、已暂停。 */
 internal enum class PlanRowStatus { Running, RunningNow, Done, Checked, Failed, ResultPending, Paused }
 
 /** 这一次已经派出、还没定下来:一次性计划被认领时 enabled 会被置 false,但这不算跑完。 */
@@ -365,6 +363,29 @@ internal fun planRowStatus(plan: TriggerDefinition, last: TriggerWindow?): PlanR
     last?.state == TriggerWindowState.Unknown -> PlanRowStatus.ResultPending
     else -> PlanRowStatus.Paused
 }
+
+/** 最近窗口的比较:先按认领时间,再按到期时间,和 [TriggerSnapshot.recentWindows] 的排序一致。 */
+private val LATEST_WINDOW_ORDER: Comparator<TriggerWindow> =
+    compareBy<TriggerWindow> { it.claimedAtMs }.thenBy { it.dueAtMs }
+
+/**
+ * 计划最近的一次窗口。有在途窗口时优先取在途的那次:手动执行结束的窗口到期可能比原时段才被认领的窗口更晚,
+ * 但此刻要显示、要跟着轮询的是在途的那次。没有在途窗口时按 [LATEST_WINDOW_ORDER] 取最新。
+ */
+internal fun latestPlanWindow(windows: List<TriggerWindow>, planId: String): TriggerWindow? {
+    val mine = windows.filter { it.triggerId == planId }
+    val inFlight = mine.filter { it.state in RUN_IN_FLIGHT }
+    return (inFlight.ifEmpty { mine }).maxWithOrNull(LATEST_WINDOW_ORDER)
+}
+
+/**
+ * 开关能不能拨。已停用、一次性(没有间隔和日历时间)且 nextAt 已过的计划一律不能重新打开:
+ * 它可能因为手动执行还在「运行中」,或上次失败/跳过留在「已完成」;打开会按过期的 nextAt 重排闹钟而误触发。
+ * 其余交给 [canToggle],循环计划和未到点计划保持原行为。
+ */
+internal fun canTogglePlan(plan: TriggerDefinition, windows: List<TriggerWindow>, nowMs: Long): Boolean =
+    if (!plan.enabled && plan.intervalMs == null && plan.calendarTime == null && plan.nextAtMs <= nowMs) false
+    else plan.canToggle(windows)
 
 /** 列表里的时间:日期用界面语言的中等格式,钟点跟系统的 12/24 小时制。 */
 internal fun formatPlanTime(ms: Long, use24Hour: Boolean): String {
@@ -436,7 +457,7 @@ internal class PlanRunsInFlight(private val pendingMaxMs: Long = PENDING_POLL_MA
     private val pendingSince = mutableMapOf<String, Long>()
 
     fun check(snapshot: TriggerSnapshot, nowMs: Long): Boolean {
-        val latest = snapshot.windows.groupBy { it.triggerId }.values.mapNotNull { ws -> ws.maxByOrNull { it.dueAtMs } }
+        val latest = snapshot.windows.groupBy { it.triggerId }.mapNotNull { (planId, ws) -> latestPlanWindow(ws, planId) }
         val pending = latest.filter { it.state == TriggerWindowState.Unknown }.map { it.key }.toSet()
         pendingSince.keys.retainAll(pending)
         return latest.any { w ->
