@@ -110,13 +110,12 @@ fun PlansScreen(context: Context, onBack: () -> Unit, onOpenConversation: (Strin
             .onFailure { error = it.message ?: tr(R.string.op_failed) }
             .isSuccess
 
-    // 运行中:开着的。已完成:单次计划(没有间隔、没有日历时间)关着且时刻已过——到点跑完后调度器会把它关掉。
-    // 已停止:其余关着的,包括用户手动暂停、还没到点的单次计划(它还能再打开)。
+    // 分三段见 [planSection]:有在途窗口的计划即便 enabled 已置 false（一次性计划被认领时）也算运行中。
     val nowMs = System.currentTimeMillis()
-    val sorted = snapshot.triggers.sortedBy { it.nextAtMs }
-    val running = sorted.filter { it.enabled }
-    val completed = sorted.filter { !it.enabled && it.intervalMs == null && it.calendarTime == null && it.nextAtMs <= nowMs }
-    val stopped = sorted.filter { !it.enabled && it !in completed }
+    val bySection = snapshot.triggers.sortedBy { it.nextAtMs }.groupBy { planSection(it, snapshot.windows, nowMs) }
+    val running = bySection[PlanSection.Running].orEmpty()
+    val completed = bySection[PlanSection.Completed].orEmpty()
+    val stopped = bySection[PlanSection.Stopped].orEmpty()
     val shown = when (segment) {
         0 -> running
         2 -> completed
@@ -294,13 +293,14 @@ private fun PlanRunHistoryDialog(snapshot: TriggerSnapshot, planId: String, onDi
 @Composable
 private fun PlanRow(plan: TriggerDefinition, title: String, last: TriggerWindow?, first: Boolean, canToggle: Boolean,
     miniApp: String?, onClick: () -> Unit, onToggle: (Boolean) -> Unit) {
-    val status = when {
-        plan.enabled -> tr(R.string.drawer_running)
-        last?.state == TriggerWindowState.Delivered -> tr(R.string.plans_done)
-        last?.state == TriggerWindowState.Skipped -> tr(R.string.plans_checked)
-        last?.state == TriggerWindowState.Failed -> tr(R.string.step_failed)
-        last?.state == TriggerWindowState.Unknown -> tr(R.string.plans_result_pending)
-        else -> tr(R.string.chat_paused)
+    val status = when (planRowStatus(plan, last)) {
+        PlanRowStatus.Running -> tr(R.string.drawer_running)
+        PlanRowStatus.RunningNow -> tr(R.string.plans_running_now)
+        PlanRowStatus.Done -> tr(R.string.plans_done)
+        PlanRowStatus.Checked -> tr(R.string.plans_checked)
+        PlanRowStatus.Failed -> tr(R.string.step_failed)
+        PlanRowStatus.ResultPending -> tr(R.string.plans_result_pending)
+        PlanRowStatus.Paused -> tr(R.string.chat_paused)
     }
     val repeat = when {
         plan.calendarTime != null -> {
@@ -333,6 +333,37 @@ private fun PlanRow(plan: TriggerDefinition, title: String, last: TriggerWindow?
         detailColor = detailColor,
         onClick = onClick,
     ) { MikaSwitch(plan.enabled, onToggle, enabled = canToggle) }
+}
+
+/** 计划页的三段:运行中、已停止、已完成。 */
+internal enum class PlanSection { Running, Stopped, Completed }
+
+/** 行右侧的状态:运行中、执行中、已完成、已检查、失败、结果待确认、已暂停。 */
+internal enum class PlanRowStatus { Running, RunningNow, Done, Checked, Failed, ResultPending, Paused }
+
+/** 这一次已经派出、还没定下来:一次性计划被认领时 enabled 会被置 false,但这不算跑完。 */
+private val RUN_IN_FLIGHT = setOf(TriggerWindowState.Claimed, TriggerWindowState.Dispatched, TriggerWindowState.ActionDispatched)
+
+/**
+ * 计划归哪一段。有在途窗口的一律算运行中，哪怕 enabled 已是 false（一次性计划到点被认领时就是这样）。
+ * 已完成:单次计划(没有间隔、没有日历时间)关着、这次没在跑且时刻已过——跑完送达后调度器会把它删掉;
+ * 已停止:其余关着的,包括用户手动暂停、还没到点的单次计划(它还能再打开)。
+ */
+internal fun planSection(plan: TriggerDefinition, windows: List<TriggerWindow>, nowMs: Long): PlanSection = when {
+    plan.enabled || windows.any { it.triggerId == plan.id && it.state in RUN_IN_FLIGHT } -> PlanSection.Running
+    plan.intervalMs == null && plan.calendarTime == null && plan.nextAtMs <= nowMs -> PlanSection.Completed
+    else -> PlanSection.Stopped
+}
+
+/** 行状态:开着的写运行中;关着但[last]这一次还在跑写执行中,不能写成已暂停;其余看上次结果。 */
+internal fun planRowStatus(plan: TriggerDefinition, last: TriggerWindow?): PlanRowStatus = when {
+    plan.enabled -> PlanRowStatus.Running
+    last != null && last.state in RUN_IN_FLIGHT -> PlanRowStatus.RunningNow
+    last?.state == TriggerWindowState.Delivered -> PlanRowStatus.Done
+    last?.state == TriggerWindowState.Skipped -> PlanRowStatus.Checked
+    last?.state == TriggerWindowState.Failed -> PlanRowStatus.Failed
+    last?.state == TriggerWindowState.Unknown -> PlanRowStatus.ResultPending
+    else -> PlanRowStatus.Paused
 }
 
 /** 列表里的时间:日期用界面语言的中等格式,钟点跟系统的 12/24 小时制。 */
