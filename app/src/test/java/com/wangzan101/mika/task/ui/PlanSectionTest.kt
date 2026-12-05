@@ -122,12 +122,16 @@ class PlanSectionTest {
         assertEquals(newer, latestPlanWindow(listOf(older, newer), "once"))
     }
 
-    // 更晚认领、已经结束的窗口仍是最近一次:更早的未收尾记录不能盖住它,否则轮询永远停不下来
+    // 更晚认领、已经结束的窗口仍是最近一次:更早的未收尾记录不能盖住它,否则分段、行状态和轮询会互相矛盾
     @Test fun newerSettledWindowWinsOverAnOlderUnfinishedOne() {
         val stale = TriggerWindow("once", dueAtMs = 1_000L, claimedAtMs = 1_000L, state = TriggerWindowState.Claimed)
         val newer = TriggerWindow("once", dueAtMs = 2_000L, claimedAtMs = 2_000L, state = TriggerWindowState.Failed)
-        assertEquals(newer, latestPlanWindow(listOf(stale, newer), "once"))
         val snapshot = TriggerSnapshot(listOf(oneShot(enabled = false, nextAtMs = 1_000L)), listOf(stale, newer))
+        val plan = snapshot.triggers.single()
+        val latest = latestPlanWindow(snapshot.windows, plan.id)
+        assertEquals(newer, latest)
+        assertEquals(PlanSection.Completed, planSection(plan, snapshot.windows, 3_000L))
+        assertEquals(PlanRowStatus.Failed, planRowStatus(plan, latest))
         assertFalse(PlanRunsInFlight().check(snapshot, 3_000L))
     }
 

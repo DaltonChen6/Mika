@@ -343,12 +343,12 @@ internal enum class PlanRowStatus { Running, RunningNow, Done, Checked, Failed, 
 private val RUN_IN_FLIGHT = setOf(TriggerWindowState.Claimed, TriggerWindowState.Dispatched, TriggerWindowState.ActionDispatched)
 
 /**
- * 计划归哪一段。有在途窗口的一律算运行中，哪怕 enabled 已是 false（一次性计划到点被认领时就是这样）。
+ * 计划归哪一段。最近一次仍在途就算运行中，哪怕 enabled 已是 false（一次性计划到点被认领时就是这样）。
  * 已完成:单次计划(没有间隔、没有日历时间)关着、这次没在跑且时刻已过——跑完送达后调度器会把它删掉;
  * 已停止:其余关着的,包括用户手动暂停、还没到点的单次计划(它还能再打开)。
  */
 internal fun planSection(plan: TriggerDefinition, windows: List<TriggerWindow>, nowMs: Long): PlanSection = when {
-    plan.enabled || windows.any { it.triggerId == plan.id && it.state in RUN_IN_FLIGHT } -> PlanSection.Running
+    plan.enabled || latestPlanWindow(windows, plan.id)?.state in RUN_IN_FLIGHT -> PlanSection.Running
     plan.intervalMs == null && plan.calendarTime == null && plan.nextAtMs <= nowMs -> PlanSection.Completed
     else -> PlanSection.Stopped
 }
@@ -371,7 +371,7 @@ private val LATEST_WINDOW_ORDER: Comparator<TriggerWindow> =
 /**
  * 计划最近的一次窗口:优先在途窗口,其余按认领时间、再按到期时间取最新(和 [TriggerSnapshot.recentWindows] 一致)。
  * 在途窗口正常就是最近认领的一次(一次没收尾不会认领新的一次),手动执行结束得早、原时段之后才被认领时也会选它;
- * 但一条比最近记录还早的未收尾记录不能盖住之后才结束的窗口,否则轮询永远停不下来。
+ * 但一条比最近记录还早的未收尾记录不能盖住之后才结束的窗口,否则分段、行状态和轮询会互相矛盾。
  * 不能按到期时间选:原时段的到期时间更早,会选到已结束的手动执行窗口。
  */
 internal fun latestPlanWindow(windows: List<TriggerWindow>, planId: String): TriggerWindow? {
